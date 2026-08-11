@@ -1,0 +1,19 @@
+# 기업 내부 투자 자료: 저장소 어디에 있든 Git에서 제외
+*.xlsx
+*.xls
+*.xlsm
+*.xlsb
+*.csv
+*.tsv
+*.parquet
+
+# 프로그램 실행 결과
+result/*
+!result/.gitkeep
+
+# Python 실행 부산물
+__pycache__/
+*.py[cod]
+
+# Excel 임시 잠금 파일
+~$*
