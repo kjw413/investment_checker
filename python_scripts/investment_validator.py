@@ -6,7 +6,7 @@
 
 신규 양식 구조:
   - 투자코드: 부서(부서코드) + 유형(계정코드) + 코드(자코드) 3분할
-  - 금액: '26년 계획[최종案]' + '품의금액' 2세트 (품의금액 기준 사용)
+  - 금액: N/O열 품의금액 기준, 양쪽 모두 양수이면 유형(I열)로 계정 판정 (K/L열 계획금액 제외)
   - 헤더: 18~19행 (상단 요약 테이블 포함)
 """
 
@@ -650,7 +650,7 @@ class ActualFileHandler:
         신규 양식 구조 (flatten 후):
         - 투자명, 공장, 부서(팀)
         - 투자코드부서(=부서코드), 투자코드유형(=계정코드), 투자코드코드(=자코드) 또는 유형, 코드
-        - 품의금액자본적, 품의금액수익적, 품의금액計 (금액 기준)
+        - 품의금액자본적/수익적(N/O열): 계정 판정 및 등록 대상/승인금액 점검 기준
         """
         cols = list(df.columns)
         logger.info(f"Flatten 후 컬럼 목록: {cols}")
@@ -665,7 +665,7 @@ class ActualFileHandler:
         # 투자코드 3분할: 부서코드, 유형(=계정코드), 코드(=자코드)
         dept_code_col, acct_code_col, child_code_col = self._identify_code_columns(cols)
         
-        # 품의금액 자본적/수익적 (계획금액이 아닌 품의금액 기준)
+        # N/O열 품의금액으로 계정 판정 및 등록 대상/승인금액 점검
         capex_col, opex_col = self._find_amount_columns(cols)
         
         # 필요한 컬럼만 선택
@@ -809,16 +809,6 @@ class ActualFileHandler:
         if capex_col and opex_col:
             return capex_col, opex_col
         
-        # 3순위: 일반 "자본적"/"수익적" (첫 번째 매칭 - 호환용)
-        for col in columns:
-            if "자본적" in str(col) and capex_col is None:
-                capex_col = col
-            if "수익적" in str(col) and opex_col is None:
-                opex_col = col
-        
-        if capex_col and opex_col:
-            return capex_col, opex_col
-        
         raise ValueError(
             f"품의금액 자본적/수익적 컬럼을 찾지 못했습니다. "
             f"현재 컬럼: {columns}"
@@ -828,7 +818,7 @@ class ActualFileHandler:
         """
         실제 데이터 정규화 (신규 양식 대응)
         
-        신규 양식 컬럼: 공장, 부서, 투자명, 부서코드_원본, 유형_원본(계정코드), 코드_원본(자코드), 자본적, 수익적
+        자본적/수익적은 N/O열 품의금액이며 계정 판정과 금액 점검에 사용
         """
         result = df.copy()
         
@@ -905,50 +895,15 @@ class ActualFileHandler:
         )
 
         # ---------------------------------------------------------
-        # 부서코드/유형(계정코드) 산출
-        # - 세부행(└)은 부모 행의 부서코드/유형을 상속
-        # - 구분행에는 전파하지 않음
+        # 부서코드 산출: 세부행만 부모 행의 부서코드를 상속
+        # 유형(I열)은 보존하며 자본적·수익적 품의금액이 모두 있을 때 판정에 사용
         # ---------------------------------------------------------
         raw_dept_code = result["부서코드_원본"].replace(["", "-"], pd.NA)
-        raw_acct_code = result["유형_원본(계정코드)"].replace(["", "-"], pd.NA)
-        
         ffilled_dept_code = raw_dept_code.ffill()
-        ffilled_acct_code = raw_acct_code.ffill()
-        
         result["부서코드_산출"] = ""
-        result["계정코드_산출"] = ""
-        
-        # 원본 값이 있는 행
         result.loc[raw_dept_code.notna(), "부서코드_산출"] = raw_dept_code.loc[raw_dept_code.notna()].astype(str)
-        result.loc[raw_acct_code.notna(), "계정코드_산출"] = raw_acct_code.loc[raw_acct_code.notna()].astype(str)
-        
-        # 세부행이면 부모 행에서 상속
         result.loc[mask_inherit, "부서코드_산출"] = ffilled_dept_code.loc[mask_inherit].fillna("").astype(str)
-        result.loc[mask_inherit, "계정코드_산출"] = ffilled_acct_code.loc[mask_inherit].fillna("").astype(str)
-        
-        # 구분행에는 전파 금지
         result.loc[bad_plant & (~is_detail) & raw_dept_code.isna(), "부서코드_산출"] = ""
-        result.loc[bad_plant & (~is_detail) & raw_acct_code.isna(), "계정코드_산출"] = ""
-
-        # ---------------------------------------------------------
-        # 계정코드 자동 기입: 151+ 자코드에만 적용
-        #   자본적 > 0 → 955701 (자본적 우선)
-        #   수익적만 > 0 → 524403
-        # 150 이하 자코드는 원본 유형(I열) 그대로 유지
-        # ---------------------------------------------------------
-        def _code_num(code):
-            m = re.search(r'(\d{3})$', str(code).strip())
-            return int(m.group(1)) if m else -1
-
-        code_num_series = result["자코드_산출"].apply(_code_num)
-        is_151_plus = code_num_series >= 151
-
-        acct_empty = result["계정코드_산출"].isin(["", "-"])
-        capex_positive = result["자본적"] > 0
-        opex_positive = result["수익적"] > 0
-
-        result.loc[is_151_plus & acct_empty & capex_positive, "계정코드_산출"] = "955701"
-        result.loc[is_151_plus & acct_empty & opex_positive & ~capex_positive, "계정코드_산출"] = "524403"
 
         # =========================================================
         # 세부행 합산 + 투자명/부서 forward fill
@@ -969,7 +924,7 @@ class ActualFileHandler:
         result["투자명"] = name_base.ffill().fillna("")
 
         # 동일 자코드(+공장) 상세행 합산
-        group_cols = ["공장", "부서", "자코드_산출", "부서코드_산출", "계정코드_산출"]
+        group_cols = ["공장", "부서", "자코드_산출", "부서코드_산출"]
         aggregated = (
             result
             .groupby(group_cols, dropna=False, as_index=False)
@@ -986,6 +941,23 @@ class ActualFileHandler:
                 }
             )
         )
+
+        # 합산된 N/O열 품의금액으로 판정하며, 두 금액이 모두 양수이면 유형(I열) 사용
+        capex_positive = aggregated["자본적"] > 0
+        opex_positive = aggregated["수익적"] > 0
+        both_positive = capex_positive & opex_positive
+        type_codes = aggregated["유형_원본(계정코드)"]
+        valid_type = type_codes.isin(["955701", "524403"])
+        aggregated["계정코드_산출"] = ""
+        aggregated.loc[capex_positive & ~opex_positive, "계정코드_산출"] = "955701"
+        aggregated.loc[opex_positive & ~capex_positive, "계정코드_산출"] = "524403"
+        aggregated.loc[both_positive & valid_type, "계정코드_산출"] = type_codes
+        unresolved = both_positive & ~valid_type
+        if unresolved.any():
+            logger.warning(
+                "자본적·수익적 품의금액이 모두 있으나 유형(I열)이 없거나 유효하지 않은 "
+                f"{int(unresolved.sum())}건은 계정코드 오기입 판정을 보류합니다."
+            )
 
         # 코드_원본(자코드)는 그룹 키(자코드_산출)와 통일
         aggregated["코드_원본(자코드)"] = aggregated["자코드_산출"]
@@ -1254,27 +1226,8 @@ class InvestmentValidator:
                 approval_mismatch["품의금액합"] - approval_mismatch["MIS품의승인금액(천원)"]
             )
 
-        # 검증 4: 계정코드 오입력
-        # - 자코드 끝 3자리 ≤ 150: 실제 파일의 유형(I열, 계정코드_산출) 기준
-        # - 자코드 끝 3자리 ≥ 151: 자본적/수익적 금액 기준 (자본적 우선)
-        def _code_num_simple(code):
-            m = re.search(r'(\d{3})$', str(code).strip())
-            return int(m.group(1)) if m else -1
-
-        def expected_acct(row) -> str:
-            code_num = _code_num_simple(row.get("자코드", ""))
-            if 0 <= code_num <= 150:
-                # 150 이하: 실제 파일의 유형(I열) 값을 그대로 사용
-                return str(row.get("계정코드_산출", "") or "").strip()
-            # 151 이상: 자본적/수익적 금액 기준
-            capex = float(row.get("자본적", 0) or 0)
-            opex = float(row.get("수익적", 0) or 0)
-            if capex > 0:
-                return "955701"
-            if opex > 0:
-                return "524403"
-            return ""
-
+        # 검증 4: N/O열 품의금액으로 산출한 계정코드와 MIS 입력값 비교
+        # 모든 자코드에 동일하게 적용하며 N/O열 모두 양수일 때만 유형(I열) 사용
         def acct_mismatch(row) -> bool:
             if pd.isna(row.get("MIS행수")):
                 return False
@@ -1289,7 +1242,7 @@ class InvestmentValidator:
             # MIS 계정코드 집합이 정확히 기대 계정코드 하나여야 정상
             return actual_set != {expected}
 
-        merged["기대계정코드"] = merged.apply(expected_acct, axis=1)
+        merged["기대계정코드"] = merged["계정코드_산출"]
         merged["계정코드오기입"] = merged.apply(acct_mismatch, axis=1)
         account_mismatch = merged[merged["계정코드오기입"]].copy()
 
@@ -1383,9 +1336,10 @@ class InvestmentValidator:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output_path = self.config.output_dir / f"투자실적_점검결과_{timestamp}.xlsx"
         
-        # 요약 정보: 담당부서 정정 요청용 오류 건별 목록
+        # 요약 정보: 담당부서 정정 요청용 자코드별 오류 목록
         # 필드: 공장 / 부서 / 투자명 / 자코드 / 오류유형
-        # 오류유형: 미등록 / 계정코드 / 투자자 / 투자금액
+        # 오류유형: 미등록 / 계정코드(미기입만) / 투자자 / 투자금액
+        # 계정코드 오기입은 요약에서 제외하고 계정코드오기입 시트에만 표시
         summary_cols = ["공장", "부서", "투자명", "자코드"]
 
         def extract_error_rows(df: pd.DataFrame, error_type: str) -> pd.DataFrame:
@@ -1401,16 +1355,24 @@ class InvestmentValidator:
             [
                 extract_error_rows(validation_result["missing_in_mis"], "미등록"),
                 extract_error_rows(validation_result["account_missing"], "계정코드"),
-                extract_error_rows(validation_result.get("account_mismatch", pd.DataFrame()), "계정코드"),
                 extract_error_rows(validation_result.get("missing_investor", pd.DataFrame()), "투자자"),
                 extract_error_rows(validation_result.get("approval_mismatch", pd.DataFrame()), "투자금액"),
             ],
             ignore_index=True,
         )
         if not summary.empty:
+            def join_unique(values: pd.Series) -> str:
+                return ", ".join(dict.fromkeys(
+                    str(value).strip()
+                    for value in values.dropna()
+                    if str(value).strip()
+                ))
+
             summary = (
                 summary
-                .drop_duplicates(subset=["공장", "부서", "자코드", "오류유형"])
+                .groupby("자코드", as_index=False, sort=False, dropna=False)
+                .agg({c: join_unique for c in ["공장", "부서", "투자명", "오류유형"]})
+                .reindex(columns=summary_cols + ["오류유형"])
                 .sort_values(["공장", "부서", "자코드"])
                 .reset_index(drop=True)
             )
@@ -1514,6 +1476,8 @@ class InvestmentValidator:
                 for cell in ws[1]:
                     if cell.value == "투자명":
                         ws.column_dimensions[cell.column_letter].width = 40
+                    elif cell.value == "오류유형":
+                        ws.column_dimensions[cell.column_letter].width = 44
 
         logger.info(f"리포트 생성 완료: {output_path}")
         return output_path
