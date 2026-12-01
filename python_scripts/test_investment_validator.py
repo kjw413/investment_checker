@@ -1,4 +1,4 @@
-"""N/O열 품의금액에 따른 계정코드 판정 회귀 테스트."""
+"""투자실적 검증 회귀 테스트."""
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -6,6 +6,35 @@ from unittest.mock import patch
 import pandas as pd
 
 from investment_validator import ActualFileHandler, Config, DataNormalizer, InvestmentValidator
+
+
+class ParentCodeTests(unittest.TestCase):
+    def test_split_investment_uses_only_a_valid_parent_code(self):
+        config = Config()
+        handler = ActualFileHandler(config, DataNormalizer(config))
+        cases = [
+            ("AS000", "AS000"),
+            ("AS150", "AS150"),
+            ("AS151", ""),
+            ("AS358", ""),
+            ("AS50", ""),
+            ("", "AS093"),
+        ]
+        for parent_code, expected in cases:
+            with self.subTest(parent_code=parent_code):
+                rows = pd.DataFrame({
+                    "공장": ["남양주", "", ""],
+                    "부서": ["공무팀", "", ""],
+                    "투자명": ["이전 투자", "현재 투자" if parent_code else "소계", "└ 세부 투자"],
+                    "코드_원본(자코드)": ["AS093", parent_code, "AS359"],
+                    "부서코드_원본": ["6129", "6129", "6129"],
+                    "유형_원본(계정코드)": ["", "", ""],
+                    "자본적": [0, 0, 100],
+                    "수익적": [0, 0, 0],
+                })
+                targets = handler._filter_targets(handler._normalize_actual_data(rows))
+                self.assertEqual(targets["자코드"].tolist(), ["AS359"])
+                self.assertEqual(targets["모코드_산출"].tolist(), [expected])
 
 
 class AccountClassificationTests(unittest.TestCase):

@@ -880,19 +880,17 @@ class ActualFileHandler:
 
         # ---------------------------------------------------------
         # 모코드 산출
-        # - 150 이하 투자코드를 여러 자코드로 분할 사용할 경우,
-        #   마스터행(└ 없음)의 코드가 모코드, 세부행(└)의 코드가 자코드가 됨
-        # - 세부행이 '자기 코드'를 가진 경우에만 직전 마스터행 코드를 모코드로 부여
-        #   (세부행이 코드 없이 부모를 상속한 경우는 분할이 아니므로 공란)
+        # - 위쪽에서 코드가 입력된 가장 가까운 마스터행(└ 없음)의 코드를 확인
+        # - 마스터행 코드가 영문 2자 + 000~150이고 세부행에 자체 코드가 있을 때만 부여
         # ---------------------------------------------------------
-        master_code = raw_code.where(~is_detail)  # 마스터(비세부)행의 코드만
-        master_code_ffill = master_code.ffill()
-        mask_split = raw_code.notna() & is_detail
+        master_code = raw_code.where(~is_detail).ffill()
+        parent_numbers = pd.to_numeric(
+            master_code.str.extract(r"^[A-Za-z]{2}([0-9]{3})$", expand=False)
+        )
+        mask_split = raw_code.notna() & is_detail & parent_numbers.between(0, 150)
 
         result["모코드_산출"] = ""
-        result.loc[mask_split, "모코드_산출"] = (
-            master_code_ffill.loc[mask_split].fillna("").astype(str)
-        )
+        result.loc[mask_split, "모코드_산출"] = master_code.loc[mask_split]
 
         # ---------------------------------------------------------
         # 부서코드 산출: 세부행만 부모 행의 부서코드를 상속
